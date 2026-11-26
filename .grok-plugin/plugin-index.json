@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "plugins": {
+    "lazy-beauty-check": {
+      "components": {
+        "skills": [
+          {
+            "name": "lazy-beauty-check",
+            "description": "Pick an installed AI, run the code review and the explanation, and open an HTML report."
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Pick an installed AI, run a review and an explanation, and open an HTML report."""
+
+import argparse
+import datetime
+import html
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPTS = ROOT / "prompts"
+HOME_DIR = Path.home() / ".lazy-beauty-check"
+REPORTS = HOME_DIR / "reports"
+MAX_SUBJECT = 120_000
+MAX_OUTPUT = 200_000
+MAX_TIMEOUT = 1800
+DEFAULT_TIMEOUT = 600
+
+# Names we look for on PATH. Any other executable name can be typed at the prompt.
+KNOWN = (
+    "grok",
+    "claude",
+    "kiro-cli",
+    "kiro",
+    "gemini",
+    "codex",
+    "cursor-agent",
+    "opencode",
+    "aider",
+)
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
+FENCE = re.compile(r"^```[^\n]*\n.*?^```[ \t]*$", re.M | re.S)
+HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
+BULLET = re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
+ORDERED = re.compile(r"^\s*\d+\.\s+")
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(2)
+
+
+def strip_ansi(text):
+    return ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def installed():
+    found = []
+    seen = set()
+    for name in KNOWN:
+        path = shutil.which(name)
+        if path and path not in seen:
+            seen.add(path)
+            found.append((name, path))
+    return found
+
+
+def resolve_ai(choice):
+    choice = choice.strip()
+    if not choice:
+        fail("No AI was selected.")
+    if "/" in choice or choice.startswith("."):
+        path = Path(choice).expanduser()
+        if not path.is_file() or not os.access(path, os.X_OK):
+            fail(f"I cannot run {choice}.")
+        return str(path.resolve())
+    found = shutil.which(choice)
+    if not found:
+        fail(
+            f'I cannot find "{choice}" on PATH. '
+            "Install it, or run lazy-beauty-check --list."
+        )
+    return found
+
+
+def pick_ai():
+    found = installed()
+    if not sys.stdin.isatty():
+        print("Pass --ai <name>. Installed commands:", file=sys.stderr)
+        for name, path in found:
+            print(f"  {name}\t{path}", file=sys.stderr)
+        if not found:
+            print("No known AI command is on PATH.", file=sys.stderr)
+            print("Install one, then run this again. For Grok:", file=sys.stderr)
+            print("  curl -fsSL https://x.ai/cli/install.sh | bash", file=sys.stderr)
+        fail("No AI was selected.")
+
+    print("Which AI should run the check?\n", file=sys.stderr)
+    if found:
+        for index, (name, path) in enumerate(found, 1):
+            print(f"  {index}  {name:<14} {path}", file=sys.stderr)
+        print("\nType a number, or any other command on your PATH.", file=sys.stderr)
+        print("Press Enter to use 1.", file=sys.stderr)
+    else:
+        print("No known AI command is on PATH.", file=sys.stderr)
+        print("Install one first. For Grok:", file=sys.stderr)
+        print("  curl -fsSL https://x.ai/cli/install.sh | bash", file=sys.stderr)
+        print("\nOr type a command name that is already installed.", file=sys.stderr)
+    try:
+        choice = input("> ").strip()
+    except EOFError:
+        fail("No AI was selected.")
+    if not choice:
+        if not found:
+            fail("No AI was selected.")
+        return found[0][1]
+    if choice.isdigit() and found:
+        number = int(choice)
+        if number < 1 or number > len(found):
+            fail(f"There is no option {choice}.")
+        return found[number - 1][1]
+    return resolve_ai(choice)
+
+
+def git(directory, *args):
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(directory),
+        capture_output=True,
+        text=True,
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def git_ok(directory):
+    result = git(directory, "rev-parse", "--is-inside-work-tree")
+    return result.returncode == 0 and result.stdout.strip() == "true"
+
+
+def project_name(directory):
+    result = git(directory, "rev-parse", "--show-toplevel")
+    if result.returncode == 0 and result.stdout.strip():
+        return Path(result.stdout.strip()).name
+    return directory.name
+
+
+def cap_text(text):
+    if len(text) <= MAX_SUBJECT:
+        return text, False
+    head = text[:80_000]
+    tail = text[-20_000:]
+    note = "\n\n...[middle cut because the text is longer than 120000 characters]...\n\n"
+    return head + note + tail, True
+
+
+def read_subject(directory, file_path):
+    if file_path is not None:
+        path = Path(file_path)
+        if not path.is_absolute():
+            path = directory / path
+        path = path.resolve()
+        if not path.is_file():
+            fail(f"I cannot find the file {path}.")
+        raw = path.read_bytes()
+        if b"\0" in raw[:1024]:
+            fail(f"{path} is not a text file.")
+        text = raw.decode("utf-8", "replace")
+        text, cut = cap_text(text)
+        material = f"File: {path}\n\n{text}"
+        summary = str(path)
+        if cut:
+            summary += " (cut for length)"
+        return material, summary, "file"
+
+    if not git_ok(directory):
+        fail(f"{directory} is not a git repository. Pass --file <path> to check one file.")
+    diff = git(directory, "diff", "--no-ext-diff", "--no-color", "HEAD")
+    if diff.returncode != 0:
+        err = (diff.stderr or "").strip()
+        if "HEAD" in err or "bad revision" in err:
+            fail("This repository has no commits yet. Pass --file <path>.")
+        fail(err or "git diff failed.")
+    stat = git(directory, "diff", "--stat", "--no-color", "HEAD")
+    status = git(directory, "status", "--porcelain")
+    untracked = []
+    if status.returncode == 0:
+        for line in status.stdout.splitlines():
+            if line.startswith("??"):
+                untracked.append(line[3:].strip())
+    body = diff.stdout.strip()
+    if not body:
+        names = "\n".join(f"- {name}" for name in untracked[:30])
+        extra = ""
+        if names:
+            extra = "\n\nUntracked files are not part of the diff:\n" + names
+        return "", "Working tree matches HEAD." + extra, "empty"
+
+    body, cut = cap_text(body)
+    summary = (stat.stdout or "").strip() or "git diff HEAD"
+    if cut:
+        summary += "\n(diff cut for length)"
+    material = "git diff HEAD\n\n" + body
+    return material, summary, "diff"
+
+
+def read_instructions(name):
+    path = PROMPTS / name
+    if not path.is_file():
+        fail(f"Missing {path}. Install the package again.")
+    return path.read_text(encoding="utf-8")
+
+
+def build_prompt(instructions, material):
+    return (
+        "Do not edit files. Do not run commands. Do not commit. "
+        "Answer only in the format the instructions ask for.\n\n"
+        "Follow these instructions exactly.\n\n"
+        + instructions.strip()
+        + "\n\n## Material\n\n"
+        + material
+    )
+
+
+def argv_for(binary, prompt_file, directory):
+    """How to start each CLI. Read tools only, so the check cannot edit the repo."""
+    name = Path(binary).name
+    if name == "grok":
+        return [
+            binary,
+            "--prompt-file",
+            str(prompt_file),
+            "--output-format",
+            "plain",
+            "--cwd",
+            str(directory),
+            "--tools",
+            "read_file,grep,list_dir",
+            "--permission-mode",
+            "bypassPermissions",
+            "--max-turns",
+            "6",
+            "--no-memory",
+            "--disable-web-search",
+        ], False
+    if name == "claude":
+        return [
+            binary,
+            "-p",
+            "--output-format",
+            "text",
+            "--permission-mode",
+            "dontAsk",
+            "--permission-prompts",
+            "none",
+            "--allowedTools",
+            "Read,Grep,Glob",
+            "--disallowedTools",
+            "Bash,Edit,Write,NotebookEdit",
+            "--no-session-persistence",
+            "--add-dir",
+            str(directory),
+        ], True
+    if name in ("kiro-cli", "kiro"):
+        return [
+            binary,
+            "chat",
+            "--no-interactive",
+            "--v3",
+            "--trust-workspace",
+            "--trust-tools=",
+            "--output-format",
+            "text",
+        ], True
+    # Other installed CLIs: prompt on stdin, answer on stdout.
+    return [binary, "-p"], True
+
+
+def run_model(binary, prompt, directory, timeout):
+    tmp = HOME_DIR / "tmp"
+    tmp.mkdir(parents=True, exist_ok=True)
+    prompt_path = tmp / f"prompt-{os.getpid()}.txt"
+    prompt_path.write_text(prompt, encoding="utf-8")
+    argv, use_stdin = argv_for(binary, prompt_path, directory)
+    kwargs = {
+        "args": argv,
+        "text": True,
+        "errors": "replace",
+        "cwd": str(directory),
+        "timeout": timeout,
+        "capture_output": True,
+    }
+    if use_stdin:
+        kwargs["input"] = prompt
+    else:
+        kwargs["stdin"] = subprocess.DEVNULL
+    try:
+        try:
+            result = subprocess.run(**kwargs)
+        except subprocess.TimeoutExpired as exc:
+            err = exc.stderr or ""
+            if isinstance(err, bytes):
+                err = err.decode("utf-8", "replace")
+            return None, f"The AI did not finish within {timeout} seconds.\n{strip_ansi(err)[-4000:]}"
+        except OSError as exc:
+            return None, f"Could not start {binary}: {exc}"
+    finally:
+        try:
+            prompt_path.unlink()
+        except OSError:
+            pass
+
+    out = strip_ansi(result.stdout or "").strip()
+    err = strip_ansi(result.stderr or "").strip()
+    if result.returncode != 0:
+        detail = err or out or f"exit {result.returncode}"
+        return None, f"{Path(binary).name} exited with status {result.returncode}.\n{detail[:8000]}"
+    if not out:
+        detail = err[:4000] if err else "The command printed nothing."
+        return None, f"{Path(binary).name} returned no text.\n{detail}"
+    if len(out) > MAX_OUTPUT:
+        out = out[:MAX_OUTPUT] + "\n\n[Answer cut for length.]"
+    return out, None
+
+
+def inline(escaped):
+    escaped = re.sub(r"`([^`]+)`", r"<code>\1</code>", escaped)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    return escaped
+
+
+def is_separator(line):
+    core = line.strip().strip("|")
+    cells = [cell.strip() for cell in core.split("|")]
+    if not cells or cells == [""]:
+        return False
+    return all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+
+
+def split_row(line):
+    core = line.strip()
+    if core.startswith("|"):
+        core = core[1:]
+    if core.endswith("|"):
+        core = core[:-1]
+    return [cell.strip() for cell in core.split("|")]
+
+
+def render_table(rows):
+    head = split_row(rows[0])
+    body = "".join(
+        "<tr>" + "".join(f"<td>{inline(html.escape(cell))}</td>" for cell in split_row(row)) + "</tr>"
+        for row in rows[1:]
+    )
+    header = "".join(f"<th>{inline(html.escape(cell))}</th>" for cell in head)
+    return f"<table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def render_blocks(text):
+    lines = text.splitlines()
+    blocks = []
+    index = 0
+    total = len(lines)
+    while index < total:
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            continue
+        heading = HEADING.match(line)
+        if heading:
+            level = len(heading.group(1))
+            blocks.append(
+                f"<h{level}>{inline(html.escape(heading.group(2).strip()))}</h{level}>"
+            )
+            index += 1
+            continue
+        if index + 1 < total and "|" in line and is_separator(lines[index + 1]):
+            rows = [line]
+            index += 2
+            while index < total and lines[index].strip() and "|" in lines[index]:
+                rows.append(lines[index])
+                index += 1
+            blocks.append(render_table(rows))
+            continue
+        if BULLET.match(line):
+            items = []
+            ordered = ORDERED.match(line) is not None
+            while index < total and BULLET.match(lines[index]):
+                item = BULLET.sub("", lines[index], count=1).strip()
+                items.append(f"<li>{inline(html.escape(item))}</li>")
+                index += 1
+            tag = "ol" if ordered else "ul"
+            blocks.append(f"<{tag}>{''.join(items)}</{tag}>")
+            continue
+        paragraph = [line.strip()]
+        index += 1
+        while index < total and lines[index].strip():
+            if HEADING.match(lines[index]) or BULLET.match(lines[index]):
+                break
+            if index + 1 < total and "|" in lines[index] and is_separator(lines[index + 1]):
+                break
+            paragraph.append(lines[index].strip())
+            index += 1
+        blocks.append("<p>" + inline(html.escape(" ".join(paragraph))) + "</p>")
+    return "\n".join(blocks)
+
+
+def render_markdown(text):
+    text = strip_ansi(text or "")
+    pieces = []
+    cursor = 0
+    for match in FENCE.finditer(text):
+        pieces.append(render_blocks(text[cursor:match.start()]))
+        fenced = match.group(0)
+        body = fenced.split("\n", 1)[1]
+        closing = body.rfind("```")
+        if closing != -1:
+            body = body[:closing]
+        pieces.append("<pre><code>" + html.escape(body.strip("\n")) + "</code></pre>")
+        cursor = match.end()
+    pieces.append(render_blocks(text[cursor:]))
+    return "\n".join(piece for piece in pieces if piece)
+
+
+def fill_body(body, error):
+    if error:
+        return f'<pre class="error">{html.escape(error)}</pre>'
+    return render_markdown(body)
+
+
+def page(project, directory, ai_name, when, summary, review, review_error, explain, explain_error):
+    path = ROOT / "report.html"
+    if not path.is_file():
+        fail(f"Missing {path}. Install the package again.")
+    raw = path.read_text(encoding="utf-8")
+    try:
+        head, rest = raw.split("{{LAZY:REVIEW}}", 1)
+        middle, tail = rest.split("{{LAZY:EXPLAIN}}", 1)
+    except ValueError:
+        fail(f"{path} is missing {{{{LAZY:REVIEW}}}} or {{{{LAZY:EXPLAIN}}}}.")
+    fields = {
+        "{{LAZY:PROJECT}}": html.escape(project),
+        "{{LAZY:AI}}": html.escape(ai_name),
+        "{{LAZY:WHEN}}": html.escape(when),
+        "{{LAZY:DIR}}": html.escape(str(directory)),
+        "{{LAZY:SUMMARY}}": html.escape(summary),
+    }
+    shell = head + middle + tail
+    missing = [token for token in fields if token not in shell]
+    if missing:
+        fail(f"{path} is missing {', '.join(missing)}.")
+
+    def apply(part):
+        for token, value in fields.items():
+            part = part.replace(token, value)
+        return part
+
+    return (
+        apply(head)
+        + fill_body(review, review_error)
+        + apply(middle)
+        + fill_body(explain, explain_error)
+        + apply(tail)
+    )
+
+
+def write_report(project, html_text):
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    folder = REPORTS / slugify(project)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{stamp}.html"
+    if path.exists():
+        path = folder / f"{stamp}-{os.getpid()}.html"
+    path.write_text(html_text, encoding="utf-8")
+    return path
+
+
+def slugify(name):
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")
+    return cleaned[:80] or "project"
+
+
+def open_report(path):
+    system = platform.system()
+    try:
+        if system == "Darwin":
+            subprocess.run(["open", str(path)], check=False, stdin=subprocess.DEVNULL)
+        elif system == "Windows":
+            os.startfile(str(path))
+        else:
+            subprocess.run(["xdg-open", str(path)], check=False, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"Could not open the report: {exc}", file=sys.stderr)
+        print(path)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        prog="lazy-beauty-check",
+        description=(
+            "Pick grok, claude, kiro, or another installed AI. "
+            "Run a code review and a plain explanation, then open an HTML report."
+        ),
+    )
+    parser.add_argument("--ai", help="Command to run, such as grok, claude, or kiro-cli")
+    parser.add_argument("--dir", default=".", help="Project directory. Default: current directory")
+    parser.add_argument("--file", help="Check this file instead of the git diff")
+    parser.add_argument("--no-open", action="store_true", help="Write the report and do not open it")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="Seconds for each AI call")
+    parser.add_argument("--list", action="store_true", help="Print installed AI commands and exit")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    if args.list:
+        for name, path in installed():
+            print(f"{name}\t{path}")
+        return 0
+
+    timeout = args.timeout
+    if timeout < 1:
+        fail("--timeout must be at least 1 second.")
+    if timeout > MAX_TIMEOUT:
+        print(f"Timeout capped at {MAX_TIMEOUT} seconds.", file=sys.stderr)
+        timeout = MAX_TIMEOUT
+
+    directory = Path(args.dir).expanduser().resolve()
+    if not directory.is_dir():
+        fail(f"Not a directory: {directory}")
+
+    binary = resolve_ai(args.ai) if args.ai else pick_ai()
+    ai_name = Path(binary).name
+    material, summary, kind = read_subject(directory, args.file)
+    project = project_name(directory)
+    when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    review = ""
+    review_error = None
+    explain = ""
+    explain_error = None
+    if kind == "empty":
+        review_error = "There is no diff to review. Change some files, or pass --file <path>."
+        explain_error = "There is no diff to explain. Pass --file <path> to explain one file."
+    else:
+        print(f"Using {ai_name}.", file=sys.stderr)
+        print("Running code review...", file=sys.stderr)
+        review, review_error = run_model(
+            binary,
+            build_prompt(read_instructions("code-review-pipeline.md"), material),
+            directory,
+            timeout,
+        )
+        print("Running explain...", file=sys.stderr)
+        explain, explain_error = run_model(
+            binary,
+            build_prompt(read_instructions("explain-code.md"), material),
+            directory,
+            timeout,
+        )
+
+    report = write_report(
+        project,
+        page(
+            project,
+            directory,
+            ai_name,
+            when,
+            summary,
+            review or "",
+            review_error,
+            explain or "",
+            explain_error,
+        ),
+    )
+    print(report)
+    if not args.no_open:
+        open_report(report)
+    if kind == "empty":
+        print(summary, file=sys.stderr)
+        return 0
+    if review_error or explain_error:
+        if review_error:
+            print(review_error, file=sys.stderr)
+        if explain_error:
+            print(explain_error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

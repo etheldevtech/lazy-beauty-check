@@ -1,0 +1,9 @@
+{
+  "name": "lazy-beauty-check",
+  "version": "1.0.0",
+  "description": "Pick grok, claude, kiro, or another installed AI, run a code review and a plain explanation, and open an HTML report.",
+  "author": {
+    "name": "lazy-beauty-check"
+  },
+  "keywords": ["code-review", "explain-code", "html", "claude"]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "lazy-beauty-check",
+  "description": "One command for a code review and a plain explanation, with a choice of installed AI.",
+  "owner": {
+    "name": "lazy-beauty-check"
+  },
+  "plugins": [
+    {
+      "name": "lazy-beauty-check",
+      "description": "Pick grok, claude, kiro, or another installed AI, then open an HTML report of the review and the explanation.",
+      "version": "1.0.0",
+      "category": "development",
+      "source": "./plugins/lazy-beauty-check",
+      "keywords": ["code-review", "explain-code", "html"]
+    }
+  ]
+}

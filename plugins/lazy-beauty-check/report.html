@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lazy beauty check — {{LAZY:PROJECT}}</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f3f4f8;
+  --ink: #12141a;
+  --muted: #5d6472;
+  --card: #ffffff;
+  --line: #e6e8ef;
+  --review: #3157ff;
+  --explain: #0f9f6e;
+  --shadow: 0 1px 2px rgba(18, 20, 26, 0.04), 0 12px 32px rgba(18, 20, 26, 0.06);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(900px 320px at 10% -10%, rgba(49, 87, 255, 0.08), transparent 60%),
+    var(--bg);
+  color: var(--ink);
+  font: 16px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.top {
+  background: #12141a;
+  color: #f7f8fb;
+}
+.top-inner, main {
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1.6rem 1.25rem;
+}
+.eyebrow {
+  margin: 0 0 0.35rem;
+  color: #9aa3b5;
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+h1 {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.9rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chips li {
+  margin: 0;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e7ebf5;
+  font-size: 0.82rem;
+}
+.path, .summary {
+  margin: 0.85rem 0 0;
+  color: var(--muted);
+  font: 0.82rem/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  word-break: break-word;
+}
+.summary {
+  white-space: pre-wrap;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.75rem 0.85rem;
+  color: #2a3140;
+}
+main { padding-top: 1.1rem; padding-bottom: 3.5rem; }
+section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 1.15rem 1.25rem 1.4rem;
+  margin: 0.85rem 0;
+}
+#review { box-shadow: inset 3px 0 0 var(--review), var(--shadow); }
+#explain { box-shadow: inset 3px 0 0 var(--explain), var(--shadow); }
+h2 { margin: 0 0 0.75rem; font-size: 1.15rem; letter-spacing: -0.02em; }
+#review h2 { color: var(--review); }
+#explain h2 { color: var(--explain); }
+h3 { margin: 1.15rem 0 0.25rem; font-size: 0.98rem; letter-spacing: -0.01em; }
+p { margin: 0.45rem 0; }
+ul, ol { margin: 0.35rem 0 0.8rem; padding-left: 1.15rem; }
+li { margin: 0.2rem 0; }
+code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.86em;
+  background: #f2f4f8;
+  padding: 0.08em 0.35em;
+  border-radius: 6px;
+}
+pre {
+  overflow: auto;
+  background: #16181f;
+  color: #f4f6fb;
+  padding: 0.9rem 1rem;
+  border-radius: 12px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+pre code { background: transparent; color: inherit; padding: 0; }
+pre.error { background: #3a1820; }
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.6rem 0 1rem;
+  font-size: 0.92rem;
+}
+th, td {
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  padding: 0.45rem 0.5rem;
+  vertical-align: top;
+}
+th {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+@media (max-width: 640px) {
+  h1 { font-size: 1.4rem; }
+  .top-inner, main { padding-left: 1rem; padding-right: 1rem; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <p class="eyebrow">Report</p>
+    <h1>Lazy beauty check</h1>
+    <ul class="chips">
+      <li>{{LAZY:PROJECT}}</li>
+      <li>{{LAZY:AI}}</li>
+      <li>{{LAZY:WHEN}}</li>
+    </ul>
+    <p class="path">{{LAZY:DIR}}</p>
+  </div>
+</header>
+<main>
+  <div class="summary">{{LAZY:SUMMARY}}</div>
+  <section id="review">
+    <h2>Code review</h2>
+    {{LAZY:REVIEW}}
+  </section>
+  <section id="explain">
+    <h2>Explain</h2>
+    {{LAZY:EXPLAIN}}
+  </section>
+</main>
+</body>
+</html>
